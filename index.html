@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PageMint Studio — 인쇄용 퍼즐·활동지·컬러링 PDF 스튜디오</title>
+  <meta name="description" content="가입·카드 없이 바로 스도쿠·미로·단어 찾기·컬러링 인쇄용 활동지를 만들고 A4/US Letter PDF(정답지 포함)로 출력하세요." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23059669'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-family='system-ui,sans-serif' font-size='36' font-weight='900' fill='%23ffffff'%3EP%3C/text%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar no-print">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">P</span>
+      <strong>PageMint Studio</strong>
+      <span class="sep">/</span>
+      <span class="sub" id="hdr-sub">인쇄용 활동지 · 퍼즐 스튜디오</span>
+    </div>
+    <div class="top-actions">
+      <span class="lang-switch" role="group" aria-label="Language">
+        <button type="button" class="lang-btn active" data-lang="ko">KO</button>
+        <button type="button" class="lang-btn" data-lang="en">EN</button>
+      </span>
+      <button type="button" class="ghost-btn" id="btn-new-puzzle">새로 생성</button>
+      <button type="button" class="solid-btn" id="btn-print-pdf">인쇄 / PDF 저장</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left Controls Sidebar -->
+    <aside class="sidebar no-print">
+      <div class="ctrl-group">
+        <div class="ctrl-label" id="lbl-type">활동지 종류</div>
+        <div class="type-grid">
+          <button type="button" class="tbtn active" data-type="sudoku" id="t-sudoku">스도쿠</button>
+          <button type="button" class="tbtn" data-type="maze" id="t-maze">미로 찾기</button>
+          <button type="button" class="tbtn" data-type="wordsearch" id="t-wordsearch">단어 찾기</button>
+          <button type="button" class="tbtn" data-type="coloring" id="t-coloring">컬러링 AI</button>
+        </div>
+      </div>
+
+      <div class="ctrl-group" id="grp-difficulty">
+        <div class="ctrl-label" id="lbl-diff">난이도</div>
+        <div class="seg-row">
+          <button type="button" class="sbtn" data-diff="easy" id="d-easy">쉬움</button>
+          <button type="button" class="sbtn active" data-diff="medium" id="d-medium">보통</button>
+          <button type="button" class="sbtn" data-diff="hard" id="d-hard">어려움</button>
+        </div>
+      </div>
+
+      <div class="ctrl-group" id="grp-words" hidden>
+        <label class="field-lbl">
+          <span id="lbl-words">단어 목록 (쉼표로 구분)</span>
+          <textarea id="input-words" rows="3" placeholder="사과, 바나나, 포도, 딸기, 수박"></textarea>
+        </label>
+      </div>
+
+      <div class="ctrl-group" id="grp-coloring" hidden>
+        <label class="field-lbl">
+          <span id="lbl-col-prompt">컬러링 주제 (BYOK Gemini)</span>
+          <textarea id="input-col-prompt" rows="2" placeholder="귀여운 강아지가 카페 앞을 산책하는 모습"></textarea>
+        </label>
+        <label class="field-lbl">
+          <span id="lbl-api-key">Gemini API 키 (브라우저 저장)</span>
+          <input type="password" id="input-gem-key" placeholder="AIza..." autocomplete="off" />
+        </label>
+        <button type="button" class="solid-btn full" id="btn-gen-coloring">라인아트 생성하기</button>
+        <div class="ai-err" id="col-err" hidden></div>
+      </div>
+
+      <div class="ctrl-group">
+        <div class="ctrl-label" id="lbl-paper">용지 규격</div>
+        <div class="seg-row-2">
+          <button type="button" class="sbtn active" data-paper="a4">A4 (210×297mm)</button>
+          <button type="button" class="sbtn" data-paper="letter">US Letter (8.5×11")</button>
+        </div>
+      </div>
+
+      <div class="ctrl-group">
+        <label class="field-lbl">
+          <span id="lbl-sheet-title">활동지 제목</span>
+          <input type="text" id="input-title" value="오늘의 두뇌 퍼즐" />
+        </label>
+        <label class="field-lbl">
+          <span id="lbl-sheet-meta">상단 안내 (이름·날짜)</span>
+          <input type="text" id="input-meta" value="이름: ______________   날짜: ____ / __ / __" />
+        </label>
+      </div>
+
+      <div class="ctrl-group" id="grp-answer">
+        <label class="chk-row">
+          <input type="checkbox" id="chk-show-answer" />
+          <span id="lbl-show-answer">정답지 페이지 함께 포함 (2페이지)</span>
+        </label>
+      </div>
+
+      <div class="suite-note">
+        <strong id="lbl-free-badge">가입·카드 없이 100% 무료</strong>
+        <p id="lbl-free-desc">스도쿠·미로·단어 찾기는 서버 없이 브라우저에서 즉시 생성됩니다. 인쇄 창에서 'PDF로 저장'을 선택하세요.</p>
+      </div>
+    </aside>
+
+    <!-- Right Sheet Preview Area -->
+    <section class="sheet-area">
+      <!-- Page 1: Activity Sheet -->
+      <article class="paper a4" id="sheet-main">
+        <div class="sheet-head">
+          <div>
+            <h1 id="out-title">오늘의 두뇌 퍼즐</h1>
+            <p id="out-subtitle">스도쿠 · 보통</p>
+          </div>
+          <div class="sheet-meta" id="out-meta">이름: ______________   날짜: ____ / __ / __</div>
+        </div>
+        <div class="sheet-body" id="sheet-body-main"></div>
+        <div class="sheet-foot">
+          <span>PageMint Studio</span>
+          <span id="out-page-1">Page 1</span>
+        </div>
+      </article>
+
+      <!-- Page 2: Optional Answer Key -->
+      <article class="paper a4 answer-sheet" id="sheet-answer" hidden>
+        <div class="sheet-head">
+          <div>
+            <h1 id="out-ans-title">정답지 (Answer Key)</h1>
+            <p id="out-ans-sub">스도쿠 · 보통</p>
+          </div>
+          <div class="sheet-meta">PageMint Studio</div>
+        </div>
+        <div class="sheet-body" id="sheet-body-answer"></div>
+        <div class="sheet-foot">
+          <span>Answer Key</span>
+          <span>Page 2</span>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <div class="toast no-print" id="toast" role="status" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>

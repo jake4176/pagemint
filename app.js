@@ -4,6 +4,7 @@ const LANG_STORAGE = "pagemint_lang";
 const DEFAULT_MODEL = "gemini-nano-banana-3";
 
 let lang = localStorage.getItem(LANG_STORAGE) || ((navigator.language || "ko").toLowerCase().startsWith("ko") ? "ko" : "en");
+let mode = "print"; // "print" | "play"
 let type = "sudoku";
 let diff = "medium";
 let paper = "a4";
@@ -11,6 +12,35 @@ let batchCount = 1;
 let userEditedWords = false;
 let coloringUrl = "";
 let currentBatch = []; // array of generated puzzles
+
+let playState = {
+  sdUser: null,
+  sdSel: null,
+  sdCheck: false,
+  sdWon: false,
+  mazeStrokes: [],
+  mazeShowSol: false,
+  wsFound: new Set(),
+  wsFoundCells: new Set(),
+  wsDragStart: null,
+  wsDragCells: []
+};
+
+function resetPlayState() {
+  const first = currentBatch[0];
+  playState = {
+    sdUser: (type === "sudoku" && first?.puzzle) ? first.puzzle.map(row => [...row]) : null,
+    sdSel: null,
+    sdCheck: false,
+    sdWon: false,
+    mazeStrokes: [],
+    mazeShowSol: false,
+    wsFound: new Set(),
+    wsFoundCells: new Set(),
+    wsDragStart: null,
+    wsDragCells: []
+  };
+}
 
 const toastEl = document.getElementById("toast");
 function toast(msg) {
@@ -349,8 +379,31 @@ function renderSheets() {
   const { en, typeNames, diffNames } = sheetMetaLabels();
   const baseTitle = document.getElementById("input-title").value || (en ? "Activity Sheet" : "활동지");
   const metaText = document.getElementById("input-meta").value;
-  const showAns = document.getElementById("chk-show-answer").checked && type !== "coloring";
+  const isPlay = mode === "play" && type !== "coloring";
+  const showAns = !isPlay && document.getElementById("chk-show-answer").checked && type !== "coloring";
   const sub = type === "coloring" ? typeNames[type] : `${typeNames[type]} · ${diffNames[diff]}`;
+
+  if (isPlay) {
+    const first = currentBatch[0];
+    if (!first) { area.innerHTML = ""; return; }
+    let body = "";
+    if (type === "sudoku") body = renderPlaySudokuHtml(first, en);
+    else if (type === "maze") body = renderPlayMazeHtml(first, en);
+    else if (type === "wordsearch") body = renderPlayWordSearchHtml(first, en);
+
+    area.innerHTML = `<article class="paper ${paper} play-sheet">
+      <div class="sheet-head">
+        <div><h1>${escapeHtml(baseTitle)}</h1><p>${escapeHtml(sub)} · ${en ? "Play Mode" : "직접 풀기"}</p></div>
+        <div class="sheet-meta">${en ? "Interactive" : "화면 풀이 중"}</div>
+      </div>
+      <div class="sheet-body">${body}</div>
+      <div class="sheet-foot"><span>PageMint Studio</span><span>${en ? "Play Mode" : "직접 풀기"}</span></div>
+    </article>`;
+    applyPaper();
+    bindPlayEvents(first, en);
+    return;
+  }
+
   const totalPages = currentBatch.length + (showAns ? currentBatch.length : 0);
 
   let html = "";
@@ -401,8 +454,283 @@ function renderSheets() {
   applyPaper();
 }
 
+/* ---------- Interactive Play Mode Renderers & Events ---------- */
+function renderPlaySudokuHtml(puz, en) {
+  if (!playState.sdUser) playState.sdUser = puz.puzzle.map(row => [...row]);
+  const u = playState.sdUser;
+  let left = 0;
+  let wrong = 0;
+  for (let r = 0; r < 9; r++) for (let c = 0; c < 9; c++) {
+    if (u[r][c] === 0) left++;
+    else if (puz.puzzle[r][c] === 0 && u[r][c] !== puz.solution[r][c]) wrong++;
+  }
+  playState.sdWon = left === 0 && wrong === 0;
+
+  const sel = playState.sdSel;
+  const selVal = sel ? u[sel[0]][sel[1]] : 0;
+
+  let html = `<div class="play-bar no-print">
+    <span class="play-stat" id="play-stat">${en ? `Left: ${left}` : `남은 칸: ${left}`}</span>
+    <button type="button" class="play-btn ${playState.sdCheck ? "active" : ""}" id="pb-check">${en ? "Check" : "정답 체크"}</button>
+    <button type="button" class="play-btn" id="pb-hint">${en ? "Hint" : "힌트 1칸"}</button>
+    <button type="button" class="play-btn" id="pb-reset">${en ? "Reset" : "초기화"}</button>
+  </div>`;
+
+  if (playState.sdWon) {
+    html += `<div class="play-banner no-print">${en ? "Solved! You completed the Sudoku." : "완료! 스도쿠를 모두 풀었습니다."}</div>`;
+  }
+
+  html += `<div class="sudoku-grid playable" id="sd-play-grid">`;
+  for (let r = 0; r < 9; r++) {
+    for (let c = 0; c < 9; c++) {
+      const isGiven = puz.puzzle[r][c] !== 0;
+      const val = u[r][c];
+      const isSel = sel && sel[0] === r && sel[1] === c;
+      const isPeer = sel && !isSel && (sel[0] === r || sel[1] === c || (Math.floor(sel[0] / 3) === Math.floor(r / 3) && Math.floor(sel[1] / 3) === Math.floor(c / 3)));
+      const isSame = selVal !== 0 && val === selVal && !isSel;
+      const cls = [
+        "sd-cell",
+        (c === 2 || c === 5) ? "r-thick" : "",
+        (r === 2 || r === 5) ? "b-thick" : "",
+        isGiven ? "given" : "editable",
+        (!isGiven && val !== 0) ? "user-val" : "",
+        isPeer ? "peer" : "",
+        isSame ? "same-num" : "",
+        isSel ? "selected" : "",
+        (playState.sdCheck && !isGiven && val !== 0) ? (val === puz.solution[r][c] ? "right" : "wrong") : ""
+      ].filter(Boolean).join(" ");
+      html += `<div class="${cls}" data-r="${r}" data-c="${c}">${val !== 0 ? val : ""}</div>`;
+    }
+  }
+  html += `</div>`;
+
+  html += `<div class="numpad no-print">`;
+  for (let v = 1; v <= 9; v++) html += `<button type="button" class="np-btn" data-num="${v}">${v}</button>`;
+  html += `<button type="button" class="np-btn erase" data-num="0">${en ? "Del" : "지움"}</button></div>`;
+  return html;
+}
+
+function setSudokuPlayValue(val) {
+  const first = currentBatch[0];
+  if (mode !== "play" || type !== "sudoku" || !first || !playState.sdSel) return;
+  const [r, c] = playState.sdSel;
+  if (first.puzzle[r][c] !== 0) return;
+  playState.sdUser[r][c] = val;
+  renderSheets();
+  if (playState.sdWon) toast(lang === "en" ? "Solved! Great job!" : "완료! 스도쿠를 모두 풀었습니다!");
+}
+
+function renderPlayMazeHtml(maze, en) {
+  const { n, cells, path } = maze;
+  const s = 26, padX = 56, padY = 18;
+  const w = n * s + padX * 2;
+  const h = n * s + padY * 2;
+  let lines = "";
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      const x = padX + c * s, y = padY + r * s;
+      const wall = cells[r][c].w;
+      if (wall[0]) lines += `<line x1="${x}" y1="${y}" x2="${x + s}" y2="${y}"/>`;
+      if (wall[1]) lines += `<line x1="${x + s}" y1="${y}" x2="${x + s}" y2="${y + s}"/>`;
+      if (wall[2]) lines += `<line x1="${x}" y1="${y + s}" x2="${x + s}" y2="${y + s}"/>`;
+      if (wall[3]) lines += `<line x1="${x}" y1="${y}" x2="${x}" y2="${y + s}"/>`;
+    }
+  }
+  let solLine = "";
+  if (playState.mazeShowSol && path.length) {
+    const pts = path.map(([r, c]) => `${padX + c * s + s / 2},${padY + r * s + s / 2}`).join(" ");
+    solLine = `<polyline points="${pts}" fill="none" stroke="#059669" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/>`;
+  }
+  const userLines = playState.mazeStrokes
+    .map(st => `<polyline points="${st.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ")}" fill="none" stroke="#2563eb" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>`)
+    .join("");
+  const startLbl = en ? "START" : "출발";
+  const exitLbl = en ? "EXIT" : "도착";
+  const sy = padY + s / 2;
+  const ey = padY + (n - 1) * s + s / 2;
+  const ex = padX + n * s;
+
+  return `<div class="play-bar no-print">
+    <span class="play-stat">${en ? "Drag to draw path" : "드래그해서 선 그리기"}</span>
+    <button type="button" class="play-btn" id="pb-undo">${en ? "Undo" : "되돌리기"}</button>
+    <button type="button" class="play-btn" id="pb-clear">${en ? "Clear" : "지우기"}</button>
+    <button type="button" class="play-btn ${playState.mazeShowSol ? "active" : ""}" id="pb-sol">${en ? "Show Path" : "정답 경로"}</button>
+  </div>
+  <svg class="maze-svg playable" id="maze-play-svg" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg">
+    <rect width="${w}" height="${h}" fill="#ffffff"/>
+    ${solLine}
+    <g stroke="#111827" stroke-width="2.5" stroke-linecap="square">${lines}</g>
+    <g id="maze-user-layer">${userLines}</g>
+    <text x="${padX - 18}" y="${sy + 4}" text-anchor="end" font-family="Pretendard,sans-serif" font-size="11" font-weight="800" fill="#059669">${startLbl}</text>
+    <polygon points="${padX - 14},${sy - 5} ${padX - 4},${sy} ${padX - 14},${sy + 5}" fill="#059669"/>
+    <polygon points="${ex + 4},${ey - 5} ${ex + 14},${ey} ${ex + 4},${ey + 5}" fill="#dc2626"/>
+    <text x="${ex + 18}" y="${ey + 4}" text-anchor="start" font-family="Pretendard,sans-serif" font-size="11" font-weight="800" fill="#dc2626">${exitLbl}</text>
+  </svg>`;
+}
+
+function getLineCells(r0, c0, r1, c1) {
+  const dr = r1 - r0, dc = c1 - c0;
+  const adr = Math.abs(dr), adc = Math.abs(dc);
+  if (dr === 0 && dc === 0) return [[r0, c0]];
+  if (dr !== 0 && dc !== 0 && adr !== adc) return [[r0, c0]];
+  const steps = Math.max(adr, adc);
+  const sr = dr === 0 ? 0 : dr / adr;
+  const sc = dc === 0 ? 0 : dc / adc;
+  const out = [];
+  for (let i = 0; i <= steps; i++) out.push([r0 + sr * i, c0 + sc * i]);
+  return out;
+}
+
+function renderPlayWordSearchHtml(ws, en) {
+  const total = ws.placed.length;
+  const foundCount = playState.wsFound.size;
+  const won = total > 0 && foundCount >= total;
+  let html = `<div class="play-bar no-print">
+    <span class="play-stat" id="play-stat">${en ? `Found: ${foundCount} / ${total}` : `찾음: ${foundCount} / ${total}`}</span>
+    <button type="button" class="play-btn" id="pb-ws-reset">${en ? "Reset" : "초기화"}</button>
+  </div>`;
+  if (won) {
+    html += `<div class="play-banner no-print">${en ? "All words found!" : "완료! 모든 단어를 찾았습니다."}</div>`;
+  }
+  html += `<div class="ws-grid playable" id="ws-play-grid" style="grid-template-columns:repeat(${ws.n},1fr)">`;
+  for (let r = 0; r < ws.n; r++) {
+    for (let c = 0; c < ws.n; c++) {
+      const found = playState.wsFoundCells.has(`${r},${c}`);
+      const cls = found ? "ws-cell found-play" : "ws-cell";
+      html += `<div class="${cls}" data-r="${r}" data-c="${c}">${escapeHtml(ws.grid[r][c])}</div>`;
+    }
+  }
+  html += `</div><div class="ws-bank">${ws.placed.map(w => `<span class="${playState.wsFound.has(w) ? "done" : ""}">${escapeHtml(w)}</span>`).join("")}</div>`;
+  return html;
+}
+
+function bindPlayEvents(puz, en) {
+  if (type === "sudoku") {
+    const grid = document.getElementById("sd-play-grid");
+    grid?.querySelectorAll(".sd-cell").forEach(cell => {
+      cell.onclick = () => {
+        playState.sdSel = [Number(cell.dataset.r), Number(cell.dataset.c)];
+        renderSheets();
+      };
+    });
+    document.querySelectorAll(".np-btn").forEach(btn => {
+      btn.onclick = () => setSudokuPlayValue(Number(btn.dataset.num));
+    });
+    const checkBtn = document.getElementById("pb-check");
+    if (checkBtn) checkBtn.onclick = () => { playState.sdCheck = !playState.sdCheck; renderSheets(); };
+    const hintBtn = document.getElementById("pb-hint");
+    if (hintBtn) hintBtn.onclick = () => {
+      const empties = [];
+      for (let r = 0; r < 9; r++) for (let c = 0; c < 9; c++) {
+        if (playState.sdUser[r][c] === 0) empties.push([r, c]);
+      }
+      if (!empties.length) return;
+      const [r, c] = empties[Math.floor(Math.random() * empties.length)];
+      playState.sdUser[r][c] = puz.solution[r][c];
+      playState.sdSel = [r, c];
+      renderSheets();
+    };
+    const resetBtn = document.getElementById("pb-reset");
+    if (resetBtn) resetBtn.onclick = () => { resetPlayState(); renderSheets(); };
+  } else if (type === "maze") {
+    const svg = document.getElementById("maze-play-svg");
+    const layer = document.getElementById("maze-user-layer");
+    let drawing = false;
+    let activeStroke = null;
+    let activeEl = null;
+    const toSvgPt = (ev) => {
+      const pt = svg.createSVGPoint();
+      pt.x = ev.clientX; pt.y = ev.clientY;
+      const loc = pt.matrixTransform(svg.getScreenCTM().inverse());
+      return [loc.x, loc.y];
+    };
+    svg?.addEventListener("pointerdown", (ev) => {
+      drawing = true;
+      svg.setPointerCapture(ev.pointerId);
+      const p = toSvgPt(ev);
+      activeStroke = [p];
+      playState.mazeStrokes.push(activeStroke);
+      activeEl = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+      activeEl.setAttribute("fill", "none");
+      activeEl.setAttribute("stroke", "#2563eb");
+      activeEl.setAttribute("stroke-width", "4");
+      activeEl.setAttribute("stroke-linecap", "round");
+      activeEl.setAttribute("stroke-linejoin", "round");
+      activeEl.setAttribute("points", `${p[0].toFixed(1)},${p[1].toFixed(1)}`);
+      layer.appendChild(activeEl);
+    });
+    svg?.addEventListener("pointermove", (ev) => {
+      if (!drawing || !activeStroke || !activeEl) return;
+      const p = toSvgPt(ev);
+      const last = activeStroke[activeStroke.length - 1];
+      if (Math.hypot(p[0] - last[0], p[1] - last[1]) < 2.2) return;
+      activeStroke.push(p);
+      activeEl.setAttribute("points", activeStroke.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" "));
+    });
+    const endDraw = () => { drawing = false; activeStroke = null; activeEl = null; };
+    svg?.addEventListener("pointerup", endDraw);
+    svg?.addEventListener("pointercancel", endDraw);
+
+    document.getElementById("pb-undo")?.addEventListener("click", () => { playState.mazeStrokes.pop(); renderSheets(); });
+    document.getElementById("pb-clear")?.addEventListener("click", () => { playState.mazeStrokes = []; renderSheets(); });
+    document.getElementById("pb-sol")?.addEventListener("click", () => { playState.mazeShowSol = !playState.mazeShowSol; renderSheets(); });
+  } else if (type === "wordsearch") {
+    const grid = document.getElementById("ws-play-grid");
+    const cellEl = (r, c) => grid?.querySelector(`.ws-cell[data-r="${r}"][data-c="${c}"]`);
+    const clearSel = () => grid?.querySelectorAll(".ws-cell.selecting").forEach(el => el.classList.remove("selecting"));
+    const paintSel = (cells) => {
+      clearSel();
+      cells.forEach(([r, c]) => cellEl(r, c)?.classList.add("selecting"));
+    };
+    const pickCell = (ev) => {
+      const el = document.elementFromPoint(ev.clientX, ev.clientY);
+      const target = el?.closest?.(".ws-cell");
+      if (!target || !grid.contains(target)) return null;
+      return [Number(target.dataset.r), Number(target.dataset.c)];
+    };
+    grid?.addEventListener("pointerdown", (ev) => {
+      const pos = pickCell(ev);
+      if (!pos) return;
+      grid.setPointerCapture(ev.pointerId);
+      playState.wsDragStart = pos;
+      playState.wsDragCells = [pos];
+      paintSel([pos]);
+    });
+    grid?.addEventListener("pointermove", (ev) => {
+      if (!playState.wsDragStart) return;
+      const pos = pickCell(ev);
+      if (!pos) return;
+      const line = getLineCells(playState.wsDragStart[0], playState.wsDragStart[1], pos[0], pos[1]);
+      playState.wsDragCells = line;
+      paintSel(line);
+    });
+    const finishDrag = () => {
+      if (!playState.wsDragStart) return;
+      const cells = playState.wsDragCells;
+      playState.wsDragStart = null;
+      playState.wsDragCells = [];
+      clearSel();
+      if (cells.length >= 2) {
+        const word = cells.map(([r, c]) => puz.grid[r][c]).join("");
+        const rev = [...word].reverse().join("");
+        const hit = puz.placed.find(w => w === word || w === rev);
+        if (hit && !playState.wsFound.has(hit)) {
+          playState.wsFound.add(hit);
+          cells.forEach(([r, c]) => playState.wsFoundCells.add(`${r},${c}`));
+          toast(en ? `Found: ${hit}` : `찾음: ${hit}`);
+          renderSheets();
+        }
+      }
+    };
+    grid?.addEventListener("pointerup", finishDrag);
+    grid?.addEventListener("pointercancel", finishDrag);
+    document.getElementById("pb-ws-reset")?.addEventListener("click", () => { resetPlayState(); renderSheets(); });
+  }
+}
+
 function regenerateAndRender() {
   generateBatchData();
+  resetPlayState();
   renderSheets();
 }
 
@@ -473,6 +801,8 @@ function applyLang(next) {
   document.querySelectorAll("[data-lang]").forEach(b => b.classList.toggle("active", b.dataset.lang === lang));
   const en = lang === "en";
   document.getElementById("hdr-sub").textContent = en ? "Printable Puzzles & Coloring" : "인쇄용 활동지 · 퍼즐 스튜디오";
+  document.getElementById("m-print").textContent = en ? "Print" : "인쇄 모드";
+  document.getElementById("m-play").textContent = en ? "Play" : "직접 풀기";
   document.getElementById("btn-new-puzzle").textContent = en ? "Regenerate" : "새로 생성";
   document.getElementById("btn-save-img").textContent = en ? "Save Image" : "이미지 저장";
   document.getElementById("btn-print-pdf").textContent = en ? "Print / Save PDF" : "인쇄 / PDF 저장";
@@ -520,18 +850,48 @@ function applyLang(next) {
 }
 
 /* ---------- Events ---------- */
+function applyMode(next) {
+  mode = next === "play" ? "play" : "print";
+  document.querySelectorAll("[data-mode]").forEach(b => b.classList.toggle("active", b.dataset.mode === mode));
+  const hideBatch = type === "coloring" || mode === "play";
+  document.getElementById("grp-batch").hidden = hideBatch;
+  document.getElementById("grp-answer").hidden = hideBatch;
+  if (mode === "play" && type === "coloring") {
+    toast(lang === "en" ? "Play mode supports Sudoku, Maze, and Word Search." : "직접 풀기는 스도쿠·미로·단어 찾기에서 사용할 수 있어요.");
+  }
+  renderSheets();
+}
+document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => applyMode(b.dataset.mode));
 document.querySelectorAll("[data-lang]").forEach(b => b.onclick = () => applyLang(b.dataset.lang));
 document.querySelectorAll("[data-type]").forEach(b => {
   b.onclick = () => {
     type = b.dataset.type;
     document.querySelectorAll("[data-type]").forEach(x => x.classList.toggle("active", x === b));
     document.getElementById("grp-difficulty").hidden = type === "coloring";
-    document.getElementById("grp-batch").hidden = type === "coloring";
+    const hideBatch = type === "coloring" || mode === "play";
+    document.getElementById("grp-batch").hidden = hideBatch;
     document.getElementById("grp-words").hidden = type !== "wordsearch";
     document.getElementById("grp-coloring").hidden = type !== "coloring";
-    document.getElementById("grp-answer").hidden = type === "coloring";
+    document.getElementById("grp-answer").hidden = hideBatch;
     regenerateAndRender();
   };
+});
+
+document.addEventListener("keydown", (ev) => {
+  if (mode !== "play" || type !== "sudoku" || !playState.sdSel) return;
+  const tag = (document.activeElement?.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea") return;
+  const [r, c] = playState.sdSel;
+  if (/^[1-9]$/.test(ev.key)) {
+    ev.preventDefault();
+    setSudokuPlayValue(Number(ev.key));
+  } else if (ev.key === "Backspace" || ev.key === "Delete" || ev.key === "0") {
+    ev.preventDefault();
+    setSudokuPlayValue(0);
+  } else if (ev.key === "ArrowUp") { ev.preventDefault(); playState.sdSel = [Math.max(0, r - 1), c]; renderSheets(); }
+  else if (ev.key === "ArrowDown") { ev.preventDefault(); playState.sdSel = [Math.min(8, r + 1), c]; renderSheets(); }
+  else if (ev.key === "ArrowLeft") { ev.preventDefault(); playState.sdSel = [r, Math.max(0, c - 1)]; renderSheets(); }
+  else if (ev.key === "ArrowRight") { ev.preventDefault(); playState.sdSel = [r, Math.min(8, c + 1)]; renderSheets(); }
 });
 document.querySelectorAll("[data-diff]").forEach(b => {
   b.onclick = () => {

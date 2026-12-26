@@ -37,6 +37,16 @@ body {
 .sub { color: var(--ink-2); font-weight: 500; }
 
 .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mode-switch {
+  display: inline-flex; padding: 2px; border-radius: 999px;
+  background: var(--mint-soft); border: 1px solid #a7f3d0;
+}
+.mode-btn {
+  border: none; background: transparent; color: #065f46;
+  font-family: inherit; font-size: 11.5px; font-weight: 700;
+  padding: 4px 11px; border-radius: 999px; cursor: pointer;
+}
+.mode-btn.active { background: var(--mint); color: #fff; }
 .lang-switch {
   display: inline-flex; padding: 2px; border-radius: 999px;
   background: var(--bg); border: 1px solid var(--line);
@@ -204,6 +214,62 @@ input:focus, textarea:focus { border-color: var(--mint); background: #fff; }
   border: 2px dashed #d1d5db; border-radius: 12px;
   display: grid; place-items: center; text-align: center;
   padding: 24px; color: #6b7280; font-size: 14px; font-weight: 600;
+}
+
+/* Play Mode Controls */
+.play-bar {
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px;
+  width: min(480px, 100%);
+}
+.play-stat {
+  font-size: 12.5px; font-weight: 800; color: #065f46;
+  background: var(--mint-soft); border: 1px solid #a7f3d0;
+  padding: 5px 11px; border-radius: 999px;
+}
+.play-btn {
+  padding: 5px 11px; border-radius: 8px;
+  border: 1px solid var(--line); background: #fff; color: var(--ink);
+  font-family: inherit; font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.play-btn:hover { background: var(--bg); }
+.play-btn.active { background: var(--ink); color: #fff; border-color: var(--ink); }
+.play-banner {
+  width: min(480px, 100%); text-align: center;
+  padding: 10px 14px; border-radius: 10px;
+  background: #ecfdf5; border: 1.5px solid #059669; color: #065f46;
+  font-size: 13.5px; font-weight: 800;
+}
+.numpad {
+  display: grid; grid-template-columns: repeat(10, 1fr); gap: 5px;
+  width: min(460px, 100%);
+}
+.np-btn {
+  height: 36px; border-radius: 8px;
+  border: 1px solid #cbd5e1; background: #fff; color: #0f172a;
+  font-family: inherit; font-size: 14px; font-weight: 800; cursor: pointer;
+}
+.np-btn:hover { background: var(--mint-soft); border-color: var(--mint); color: var(--mint); }
+.np-btn.erase { font-size: 12px; color: #64748b; }
+
+/* Interactive Sudoku States */
+.sudoku-grid.playable .sd-cell { cursor: pointer; user-select: none; transition: background 0.1s; }
+.sudoku-grid.playable .sd-cell.given { background: #f8fafc; color: #0f172a; font-weight: 900; }
+.sudoku-grid.playable .sd-cell.peer { background: #f0fdf4; }
+.sudoku-grid.playable .sd-cell.same-num { background: #d1fae5; }
+.sudoku-grid.playable .sd-cell.selected { background: #a7f3d0 !important; outline: 2px solid #059669; outline-offset: -2px; }
+.sudoku-grid.playable .sd-cell.user-val { color: #0369a1; font-weight: 800; }
+.sudoku-grid.playable .sd-cell.right { color: #059669; font-weight: 800; }
+.sudoku-grid.playable .sd-cell.wrong { background: #fee2e2 !important; color: #dc2626 !important; font-weight: 800; }
+
+/* Interactive Maze */
+.maze-svg.playable { cursor: crosshair; touch-action: none; user-select: none; }
+
+/* Interactive Word Search */
+.ws-grid.playable { touch-action: none; user-select: none; cursor: pointer; }
+.ws-grid.playable .ws-cell.found-play { background: #d1fae5; color: #065f46; }
+.ws-grid.playable .ws-cell.selecting { background: #bae6fd; color: #0c4a6e; }
+.ws-bank span.done {
+  text-decoration: line-through; color: #059669; opacity: 0.65;
 }
 
 .toast {

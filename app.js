@@ -1,4 +1,5 @@
 const KEY_STORAGE = "pagemint_gemini_api_key";
+const MODEL_STORAGE = "pagemint_gemini_model";
 const LANG_STORAGE = "pagemint_lang";
 const DEFAULT_MODEL = "gemini-nano-banana-3";
 
@@ -6,23 +7,88 @@ let lang = localStorage.getItem(LANG_STORAGE) || ((navigator.language || "ko").t
 let type = "sudoku";
 let diff = "medium";
 let paper = "a4";
+let batchCount = 1;
+let userEditedWords = false;
 let coloringUrl = "";
-let cachedPuzzle = null;
+let currentBatch = []; // array of generated puzzles
 
 const toastEl = document.getElementById("toast");
 function toast(msg) {
   toastEl.textContent = msg;
   toastEl.classList.add("show");
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => toastEl.classList.remove("show"), 2200);
+  toast._t = setTimeout(() => toastEl.classList.remove("show"), 2300);
 }
+const escapeHtml = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 
 const DEFAULT_WORDS = {
   ko: "사과, 바나나, 포도, 딸기, 수박, 오렌지, 복숭아, 레몬",
   en: "APPLE, BANANA, GRAPE, MANGO, LEMON, MELON, PEACH, BERRY"
 };
 
-/* ---------- 1. Sudoku Generator (shuffled valid base + clues by difficulty) ---------- */
+/* ---------- Dynamic @page size for exact A4 / US Letter printing ---------- */
+function applyPaper() {
+  const styleTag = document.getElementById("page-size-style");
+  if (styleTag) {
+    styleTag.textContent = paper === "letter"
+      ? "@page { size: letter portrait; margin: 0; }"
+      : "@page { size: A4 portrait; margin: 0; }";
+  }
+  document.querySelectorAll(".paper").forEach(el => {
+    el.classList.remove("a4", "letter");
+    el.classList.add(paper);
+  });
+  document.querySelectorAll("[data-paper]").forEach(b => b.classList.toggle("active", b.dataset.paper === paper));
+}
+
+/* ---------- 1. Sudoku Generator with Backtracking Uniqueness Check ---------- */
+function shuffle(arr) {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function countSudokuSolutions(board, limit = 2, deadline = Infinity) {
+  let bestR = -1, bestC = -1, bestOpts = null;
+  if (performance.now() > deadline) return 2;
+
+  for (let r = 0; r < 9; r++) {
+    for (let c = 0; c < 9; c++) {
+      if (board[r][c] !== 0) continue;
+      const used = new Set();
+      for (let i = 0; i < 9; i++) {
+        if (board[r][i]) used.add(board[r][i]);
+        if (board[i][c]) used.add(board[i][c]);
+      }
+      const br = Math.floor(r / 3) * 3, bc = Math.floor(c / 3) * 3;
+      for (let dr = 0; dr < 3; dr++) for (let dc = 0; dc < 3; dc++) {
+        if (board[br + dr][bc + dc]) used.add(board[br + dr][bc + dc]);
+      }
+      const opts = [];
+      for (let v = 1; v <= 9; v++) if (!used.has(v)) opts.push(v);
+      if (opts.length === 0) return 0;
+      if (!bestOpts || opts.length < bestOpts.length) {
+        bestR = r; bestC = c; bestOpts = opts;
+        if (opts.length === 1) break;
+      }
+    }
+    if (bestOpts && bestOpts.length === 1) break;
+  }
+
+  if (bestR === -1) return 1;
+  let total = 0;
+  for (const v of bestOpts) {
+    board[bestR][bestC] = v;
+    total += countSudokuSolutions(board, limit - total, deadline);
+    board[bestR][bestC] = 0;
+    if (total >= limit) return total;
+  }
+  return total;
+}
+
 function generateSudoku(difficulty) {
   const base = [
     [1,2,3,4,5,6,7,8,9],
@@ -35,14 +101,6 @@ function generateSudoku(difficulty) {
     [6,4,5,9,7,8,3,1,2],
     [9,7,8,3,1,2,6,4,5]
   ];
-  const shuffle = (arr) => {
-    const a = [...arr];
-    for (let i = a.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [a[i], a[j]] = [a[j], a[i]];
-    }
-    return a;
-  };
   const digits = shuffle([1,2,3,4,5,6,7,8,9]);
   const bandOrder = shuffle([0,1,2]);
   const rowOrder = bandOrder.flatMap(b => shuffle([0,1,2]).map(r => b * 3 + r));
@@ -50,14 +108,25 @@ function generateSudoku(difficulty) {
   const colOrder = stackOrder.flatMap(s => shuffle([0,1,2]).map(c => s * 3 + c));
 
   const solution = rowOrder.map(r => colOrder.map(c => digits[base[r][c] - 1]));
-  const blanks = difficulty === "easy" ? 32 : difficulty === "hard" ? 50 : 42;
+  const targetBlanks = difficulty === "easy" ? 32 : difficulty === "hard" ? 50 : 42;
   const puzzle = solution.map(row => [...row]);
   const indices = shuffle([...Array(81).keys()]);
-  for (let k = 0; k < blanks; k++) {
-    const idx = indices[k];
-    puzzle[Math.floor(idx / 9)][idx % 9] = 0;
+  const deadline = performance.now() + 450; // safety guard
+  let removed = 0;
+
+  for (const idx of indices) {
+    if (removed >= targetBlanks || performance.now() > deadline) break;
+    const r = Math.floor(idx / 9), c = idx % 9;
+    const saved = puzzle[r][c];
+    puzzle[r][c] = 0;
+    const copy = puzzle.map(row => [...row]);
+    if (countSudokuSolutions(copy, 2, deadline) === 1) {
+      removed++;
+    } else {
+      puzzle[r][c] = saved;
+    }
   }
-  return { puzzle, solution };
+  return { puzzle, solution, blanks: removed };
 }
 
 function renderSudokuHtml(board, solution, showSol) {
@@ -79,11 +148,10 @@ function renderSudokuHtml(board, solution, showSol) {
   return html;
 }
 
-/* ---------- 2. Maze Generator (Recursive Backtracking + BFS Solution) ---------- */
+/* ---------- 2. Maze Generator (START/EXIT labels + arrow SVG + BFS path) ---------- */
 function generateMaze(difficulty) {
   const n = difficulty === "easy" ? 11 : difficulty === "hard" ? 21 : 15;
   const cells = Array.from({ length: n }, () => Array.from({ length: n }, () => ({ v: false, w: [true, true, true, true] })));
-  // w: [top, right, bottom, left]
   const dirs = [[-1, 0, 0, 2], [0, 1, 1, 3], [1, 0, 2, 0], [0, -1, 3, 1]];
   const stack = [[0, 0]];
   cells[0][0].v = true;
@@ -99,11 +167,9 @@ function generateMaze(difficulty) {
     cells[nr][nc].v = true;
     stack.push([nr, nc]);
   }
-  // Open start & exit
   cells[0][0].w[3] = false;
   cells[n - 1][n - 1].w[1] = false;
 
-  // BFS shortest path for answer key
   const prev = Array.from({ length: n }, () => Array(n).fill(null));
   const q = [[0, 0]];
   prev[0][0] = [-1, -1];
@@ -131,47 +197,65 @@ function generateMaze(difficulty) {
 
 function renderMazeSvg(maze, showSol) {
   const { n, cells, path } = maze;
-  const s = 26, pad = 16;
-  const size = n * s + pad * 2;
+  const s = 26, padX = 56, padY = 18;
+  const w = n * s + padX * 2;
+  const h = n * s + padY * 2;
   let lines = "";
   for (let r = 0; r < n; r++) {
     for (let c = 0; c < n; c++) {
-      const x = pad + c * s, y = pad + r * s;
-      const w = cells[r][c].w;
-      if (w[0]) lines += `<line x1="${x}" y1="${y}" x2="${x + s}" y2="${y}"/>`;
-      if (w[1]) lines += `<line x1="${x + s}" y1="${y}" x2="${x + s}" y2="${y + s}"/>`;
-      if (w[2]) lines += `<line x1="${x}" y1="${y + s}" x2="${x + s}" y2="${y + s}"/>`;
-      if (w[3]) lines += `<line x1="${x}" y1="${y}" x2="${x}" y2="${y + s}"/>`;
+      const x = padX + c * s, y = padY + r * s;
+      const wall = cells[r][c].w;
+      if (wall[0]) lines += `<line x1="${x}" y1="${y}" x2="${x + s}" y2="${y}"/>`;
+      if (wall[1]) lines += `<line x1="${x + s}" y1="${y}" x2="${x + s}" y2="${y + s}"/>`;
+      if (wall[2]) lines += `<line x1="${x}" y1="${y + s}" x2="${x + s}" y2="${y + s}"/>`;
+      if (wall[3]) lines += `<line x1="${x}" y1="${y}" x2="${x}" y2="${y + s}"/>`;
     }
   }
   let solLine = "";
   if (showSol && path.length) {
-    const pts = path.map(([r, c]) => `${pad + c * s + s / 2},${pad + r * s + s / 2}`).join(" ");
-    solLine = `<polyline points="${pts}" fill="none" stroke="#059669" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"/>`;
+    const pts = path.map(([r, c]) => `${padX + c * s + s / 2},${padY + r * s + s / 2}`).join(" ");
+    solLine = `<polyline points="${pts}" fill="none" stroke="#059669" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>`;
   }
-  return `<svg class="maze-svg" viewBox="0 0 ${size} ${size}" xmlns="http://www.w3.org/2000/svg">
-    <rect width="${size}" height="${size}" fill="#ffffff"/>
+  const startLbl = lang === "en" ? "START" : "출발";
+  const exitLbl = lang === "en" ? "EXIT" : "도착";
+  const sy = padY + s / 2;
+  const ey = padY + (n - 1) * s + s / 2;
+  const ex = padX + n * s;
+  return `<svg class="maze-svg" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg">
+    <rect width="${w}" height="${h}" fill="#ffffff"/>
     ${solLine}
     <g stroke="#111827" stroke-width="2.5" stroke-linecap="square">${lines}</g>
+    <text x="${padX - 18}" y="${sy + 4}" text-anchor="end" font-family="Pretendard,sans-serif" font-size="11" font-weight="800" fill="#059669">${startLbl}</text>
+    <polygon points="${padX - 14},${sy - 5} ${padX - 4},${sy} ${padX - 14},${sy + 5}" fill="#059669"/>
+    <polygon points="${ex + 4},${ey - 5} ${ex + 14},${ey} ${ex + 4},${ey + 5}" fill="#dc2626"/>
+    <text x="${ex + 18}" y="${ey + 4}" text-anchor="start" font-family="Pretendard,sans-serif" font-size="11" font-weight="800" fill="#dc2626">${exitLbl}</text>
   </svg>`;
 }
 
-/* ---------- 3. Word Search Generator ---------- */
+/* ---------- 3. Word Search Generator (difficulty directions + failed list) ---------- */
 function generateWordSearch(difficulty, rawWords) {
   const n = difficulty === "easy" ? 9 : difficulty === "hard" ? 13 : 11;
   const words = String(rawWords || "")
     .split(",")
     .map(w => w.trim().replace(/\s+/g, "").toUpperCase())
-    .filter(w => w.length >= 2 && w.length <= n)
-    .slice(0, 10);
+    .filter(w => w.length >= 2)
+    .slice(0, 12);
+
+  const dirs = difficulty === "easy"
+    ? [[0, 1], [1, 0]]
+    : difficulty === "medium"
+      ? [[0, 1], [1, 0], [1, 1]]
+      : [[0, 1], [1, 0], [1, 1], [0, -1], [-1, 0], [-1, -1], [1, -1], [-1, 1]];
+
   const grid = Array.from({ length: n }, () => Array(n).fill(""));
   const marked = Array.from({ length: n }, () => Array(n).fill(false));
-  const dirs = [[0, 1], [1, 0], [1, 1]];
   const placed = [];
+  const failed = [];
 
   for (const w of words) {
+    if (w.length > n) { failed.push(w); continue; }
     let ok = false;
-    for (let tries = 0; tries < 80 && !ok; tries++) {
+    for (let tries = 0; tries < 100 && !ok; tries++) {
       const [dr, dc] = dirs[Math.floor(Math.random() * dirs.length)];
       const r0 = Math.floor(Math.random() * n);
       const c0 = Math.floor(Math.random() * n);
@@ -191,8 +275,10 @@ function generateWordSearch(difficulty, rawWords) {
       placed.push(w);
       ok = true;
     }
+    if (!ok) failed.push(w);
   }
-  const pool = lang === "ko"
+  const hasHangul = words.some(w => /[가-힣]/.test(w));
+  const pool = (hasHangul || lang === "ko")
     ? "가나다라마바사아자차카타파하거너더러머버서어저고노도로모보소오조"
     : "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
   for (let r = 0; r < n; r++) {
@@ -200,7 +286,7 @@ function generateWordSearch(difficulty, rawWords) {
       if (!grid[r][c]) grid[r][c] = pool[Math.floor(Math.random() * pool.length)];
     }
   }
-  return { n, grid, marked, placed };
+  return { n, grid, marked, placed, failed };
 }
 
 function renderWordSearchHtml(ws, showSol) {
@@ -208,23 +294,15 @@ function renderWordSearchHtml(ws, showSol) {
   for (let r = 0; r < ws.n; r++) {
     for (let c = 0; c < ws.n; c++) {
       const cls = showSol && ws.marked[r][c] ? "ws-cell found" : "ws-cell";
-      html += `<div class="${cls}">${ws.grid[r][c]}</div>`;
+      html += `<div class="${cls}">${escapeHtml(ws.grid[r][c])}</div>`;
     }
   }
-  html += `</div><div class="ws-bank">${ws.placed.map(w => `<span>${w}</span>`).join("")}</div>`;
+  html += `</div><div class="ws-bank">${ws.placed.map(w => `<span>${escapeHtml(w)}</span>`).join("")}</div>`;
   return html;
 }
 
-/* ---------- UI & Rendering ---------- */
-function applyPaper() {
-  document.querySelectorAll(".paper").forEach(el => {
-    el.classList.remove("a4", "letter");
-    el.classList.add(paper);
-  });
-  document.querySelectorAll("[data-paper]").forEach(b => b.classList.toggle("active", b.dataset.paper === paper));
-}
-
-function updateSheetText() {
+/* ---------- Batch Sheet Rendering ---------- */
+function sheetMetaLabels() {
   const en = lang === "en";
   const typeNames = en
     ? { sudoku: "Sudoku", maze: "Maze", wordsearch: "Word Search", coloring: "Coloring Page" }
@@ -232,44 +310,162 @@ function updateSheetText() {
   const diffNames = en
     ? { easy: "Easy", medium: "Medium", hard: "Hard" }
     : { easy: "쉬움", medium: "보통", hard: "어려움" };
-
-  document.getElementById("out-title").textContent = document.getElementById("input-title").value || (en ? "Activity Sheet" : "활동지");
-  document.getElementById("out-meta").textContent = document.getElementById("input-meta").value;
-  const sub = type === "coloring" ? typeNames[type] : `${typeNames[type]} · ${diffNames[diff]}`;
-  document.getElementById("out-subtitle").textContent = sub;
-  document.getElementById("out-ans-sub").textContent = sub;
-  document.getElementById("out-ans-title").textContent = en ? "Answer Key" : "정답지 (Answer Key)";
+  return { en, typeNames, diffNames };
 }
 
-function regenerateAndRender() {
-  const mainBody = document.getElementById("sheet-body-main");
-  const ansBody = document.getElementById("sheet-body-answer");
-  const ansSheet = document.getElementById("sheet-answer");
-  const showAns = document.getElementById("chk-show-answer").checked && type !== "coloring";
-
-  if (type === "sudoku") {
-    cachedPuzzle = generateSudoku(diff);
-    mainBody.innerHTML = renderSudokuHtml(cachedPuzzle.puzzle, cachedPuzzle.solution, false);
-    ansBody.innerHTML = renderSudokuHtml(cachedPuzzle.puzzle, cachedPuzzle.solution, true);
-  } else if (type === "maze") {
-    cachedPuzzle = generateMaze(diff);
-    mainBody.innerHTML = renderMazeSvg(cachedPuzzle, false);
-    ansBody.innerHTML = renderMazeSvg(cachedPuzzle, true);
-  } else if (type === "wordsearch") {
-    const raw = document.getElementById("input-words").value || DEFAULT_WORDS[lang];
-    cachedPuzzle = generateWordSearch(diff, raw);
-    mainBody.innerHTML = renderWordSearchHtml(cachedPuzzle, false);
-    ansBody.innerHTML = renderWordSearchHtml(cachedPuzzle, true);
-  } else {
-    mainBody.innerHTML = coloringUrl
-      ? `<img class="coloring-img" src="${coloringUrl}" alt="Coloring page"/>`
-      : `<div class="coloring-placeholder">${lang === "en" ? "Enter a theme and your Gemini API key on the left to generate a clean printable coloring page." : "왼쪽에서 주제와 Gemini API 키를 입력하면 인쇄용 흑백 컬러링 라인아트가 여기에 생성됩니다."}</div>`;
+function generateBatchData() {
+  const count = type === "coloring" ? 1 : batchCount;
+  const arr = [];
+  let allFailed = new Set();
+  for (let i = 0; i < count; i++) {
+    if (type === "sudoku") arr.push(generateSudoku(diff));
+    else if (type === "maze") arr.push(generateMaze(diff));
+    else if (type === "wordsearch") {
+      const raw = document.getElementById("input-words").value || DEFAULT_WORDS[lang];
+      const ws = generateWordSearch(diff, raw);
+      ws.failed.forEach(w => allFailed.add(w));
+      arr.push(ws);
+    } else {
+      arr.push({ coloringUrl });
+    }
   }
-  ansSheet.hidden = !showAns;
-  updateSheetText();
+  const warnEl = document.getElementById("ws-warn");
+  if (warnEl) {
+    if (type === "wordsearch" && allFailed.size > 0) {
+      warnEl.hidden = false;
+      const list = [...allFailed].map(escapeHtml).join(", ");
+      warnEl.textContent = lang === "en"
+        ? `Could not place: ${list} (try shorter words or Hard difficulty)`
+        : `배치 실패 단어: ${list} (더 짧은 단어나 어려움 난이도로 시도하세요)`;
+    } else {
+      warnEl.hidden = true;
+    }
+  }
+  currentBatch = arr;
+}
+
+function renderSheets() {
+  const area = document.getElementById("sheet-area");
+  const { en, typeNames, diffNames } = sheetMetaLabels();
+  const baseTitle = document.getElementById("input-title").value || (en ? "Activity Sheet" : "활동지");
+  const metaText = document.getElementById("input-meta").value;
+  const showAns = document.getElementById("chk-show-answer").checked && type !== "coloring";
+  const sub = type === "coloring" ? typeNames[type] : `${typeNames[type]} · ${diffNames[diff]}`;
+  const totalPages = currentBatch.length + (showAns ? currentBatch.length : 0);
+
+  let html = "";
+  // Problem pages
+  currentBatch.forEach((puz, i) => {
+    const titleStr = currentBatch.length > 1 ? `${baseTitle} #${i + 1}` : baseTitle;
+    let body = "";
+    if (type === "sudoku") body = renderSudokuHtml(puz.puzzle, puz.solution, false);
+    else if (type === "maze") body = renderMazeSvg(puz, false);
+    else if (type === "wordsearch") body = renderWordSearchHtml(puz, false);
+    else {
+      body = coloringUrl
+        ? `<img class="coloring-img" src="${coloringUrl}" alt="Coloring page"/>`
+        : `<div class="coloring-placeholder">${en ? "Enter a theme and your Gemini API key on the left to generate a clean printable coloring page." : "왼쪽에서 주제와 Gemini API 키를 입력하면 인쇄용 흑백 컬러링 라인아트가 여기에 생성됩니다."}</div>`;
+    }
+    html += `<article class="paper ${paper}">
+      <div class="sheet-head">
+        <div><h1>${escapeHtml(titleStr)}</h1><p>${escapeHtml(sub)}</p></div>
+        <div class="sheet-meta">${escapeHtml(metaText)}</div>
+      </div>
+      <div class="sheet-body">${body}</div>
+      <div class="sheet-foot"><span>PageMint Studio</span><span>Page ${i + 1} / ${totalPages}</span></div>
+    </article>`;
+  });
+
+  // Answer key pages appended at the end
+  if (showAns) {
+    currentBatch.forEach((puz, i) => {
+      const ansTitle = currentBatch.length > 1
+        ? (en ? `Answer Key #${i + 1}` : `정답지 #${i + 1}`)
+        : (en ? "Answer Key" : "정답지 (Answer Key)");
+      let body = "";
+      if (type === "sudoku") body = renderSudokuHtml(puz.puzzle, puz.solution, true);
+      else if (type === "maze") body = renderMazeSvg(puz, true);
+      else if (type === "wordsearch") body = renderWordSearchHtml(puz, true);
+      html += `<article class="paper ${paper} answer-sheet">
+        <div class="sheet-head">
+          <div><h1>${escapeHtml(ansTitle)}</h1><p>${escapeHtml(sub)}</p></div>
+          <div class="sheet-meta">PageMint Studio</div>
+        </div>
+        <div class="sheet-body">${body}</div>
+        <div class="sheet-foot"><span>Answer Key</span><span>Page ${currentBatch.length + i + 1} / ${totalPages}</span></div>
+      </article>`;
+    });
+  }
+
+  area.innerHTML = html;
   applyPaper();
 }
 
+function regenerateAndRender() {
+  generateBatchData();
+  renderSheets();
+}
+
+/* ---------- Direct Image Download (Maze SVG / Coloring PNG / Sudoku & Word Search PNG) ---------- */
+function saveCurrentImage() {
+  const first = currentBatch[0];
+  if (!first) return;
+  if (type === "coloring") {
+    if (!coloringUrl) return toast(lang === "en" ? "Generate a coloring page first." : "먼저 컬러링 페이지를 생성해 주세요.");
+    const a = document.createElement("a");
+    a.href = coloringUrl; a.download = "pagemint-coloring.png"; a.click();
+    return toast(lang === "en" ? "Saved coloring PNG!" : "컬러링 PNG를 저장했어요!");
+  }
+  if (type === "maze") {
+    const svg = renderMazeSvg(first, false);
+    const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = "pagemint-maze.svg"; a.click();
+    URL.revokeObjectURL(a.href);
+    return toast(lang === "en" ? "Saved maze SVG!" : "미로 SVG를 저장했어요!");
+  }
+  // Sudoku or Word Search -> crisp 1200x1320 PNG via Canvas
+  const W = 1200, H = 1320, pad = 100, gs = W - pad * 2;
+  const c = document.createElement("canvas");
+  c.width = W; c.height = H;
+  const g = c.getContext("2d");
+  g.fillStyle = "#ffffff"; g.fillRect(0, 0, W, H);
+  g.fillStyle = "#111827"; g.font = "800 44px Pretendard, system-ui, sans-serif";
+  g.textAlign = "center";
+  g.fillText(document.getElementById("input-title").value || "PageMint Puzzle", W / 2, 72);
+
+  if (type === "sudoku") {
+    const cs = gs / 9;
+    g.textBaseline = "middle"; g.font = "800 52px Pretendard, system-ui, sans-serif";
+    for (let r = 0; r < 9; r++) for (let col = 0; col < 9; col++) {
+      const v = first.puzzle[r][col];
+      if (v) g.fillText(String(v), pad + col * cs + cs / 2, 120 + r * cs + cs / 2);
+    }
+    for (let i = 0; i <= 9; i++) {
+      g.strokeStyle = "#111827"; g.lineWidth = (i % 3 === 0) ? 6 : 2;
+      g.beginPath(); g.moveTo(pad + i * cs, 120); g.lineTo(pad + i * cs, 120 + gs); g.stroke();
+      g.beginPath(); g.moveTo(pad, 120 + i * cs); g.lineTo(pad + gs, 120 + i * cs); g.stroke();
+    }
+  } else {
+    const n = first.n, cs = gs / n;
+    g.textBaseline = "middle"; g.font = `800 ${Math.round(cs * 0.48)}px Pretendard, system-ui, sans-serif`;
+    for (let r = 0; r < n; r++) for (let col = 0; col < n; col++) {
+      g.strokeStyle = "#cbd5e1"; g.lineWidth = 2;
+      g.strokeRect(pad + col * cs, 120 + r * cs, cs, cs);
+      g.fillStyle = "#111827";
+      g.fillText(first.grid[r][col], pad + col * cs + cs / 2, 120 + r * cs + cs / 2);
+    }
+    g.strokeStyle = "#111827"; g.lineWidth = 5; g.strokeRect(pad, 120, gs, gs);
+    g.font = "700 28px Pretendard, system-ui, sans-serif";
+    g.fillStyle = "#374151";
+    g.fillText(first.placed.join("   "), W / 2, 120 + gs + 76);
+  }
+  const a = document.createElement("a");
+  a.href = c.toDataURL("image/png"); a.download = `pagemint-${type}.png`; a.click();
+  toast(lang === "en" ? "Saved puzzle PNG!" : "퍼즐 PNG를 저장했어요!");
+}
+
+/* ---------- i18n (preserves user-edited words!) ---------- */
 function applyLang(next) {
   lang = next === "en" ? "en" : "ko";
   localStorage.setItem(LANG_STORAGE, lang);
@@ -278,6 +474,7 @@ function applyLang(next) {
   const en = lang === "en";
   document.getElementById("hdr-sub").textContent = en ? "Printable Puzzles & Coloring" : "인쇄용 활동지 · 퍼즐 스튜디오";
   document.getElementById("btn-new-puzzle").textContent = en ? "Regenerate" : "새로 생성";
+  document.getElementById("btn-save-img").textContent = en ? "Save Image" : "이미지 저장";
   document.getElementById("btn-print-pdf").textContent = en ? "Print / Save PDF" : "인쇄 / PDF 저장";
   document.getElementById("lbl-type").textContent = en ? "Worksheet Type" : "활동지 종류";
   document.getElementById("t-sudoku").textContent = en ? "Sudoku" : "스도쿠";
@@ -288,36 +485,48 @@ function applyLang(next) {
   document.getElementById("d-easy").textContent = en ? "Easy" : "쉬움";
   document.getElementById("d-medium").textContent = en ? "Medium" : "보통";
   document.getElementById("d-hard").textContent = en ? "Hard" : "어려움";
+  document.getElementById("lbl-batch").textContent = en ? "Batch Size (Pages)" : "묶음 생성 (페이지 수)";
+  document.getElementById("b-1").textContent = en ? "1 Page" : "1장";
+  document.getElementById("b-5").textContent = en ? "5 Pages" : "5장";
+  document.getElementById("b-10").textContent = en ? "10 Pages" : "10장";
   document.getElementById("lbl-words").textContent = en ? "Words (comma-separated)" : "단어 목록 (쉼표로 구분)";
   document.getElementById("lbl-col-prompt").textContent = en ? "Coloring Theme (BYOK Gemini)" : "컬러링 주제 (BYOK Gemini)";
+  document.getElementById("lbl-model-id").textContent = en ? "Model ID" : "모델 ID";
   document.getElementById("lbl-api-key").textContent = en ? "Gemini API Key (stored locally)" : "Gemini API 키 (브라우저 저장)";
-  document.getElementById("btn-gen-coloring").textContent = en ? "Generate Line Art" : "라인아트 생성하기";
+  document.getElementById("btn-gen-coloring").textContent = en ? "Generate Line Art" : "라인아트 생성";
+  document.getElementById("btn-clear-gem-key").textContent = en ? "Clear" : "키 삭제";
   document.getElementById("lbl-paper").textContent = en ? "Paper Size" : "용지 규격";
   document.getElementById("lbl-sheet-title").textContent = en ? "Sheet Title" : "활동지 제목";
   document.getElementById("lbl-sheet-meta").textContent = en ? "Header Info (Name / Date)" : "상단 안내 (이름·날짜)";
-  document.getElementById("lbl-show-answer").textContent = en ? "Include Answer Key (Page 2)" : "정답지 페이지 함께 포함 (2페이지)";
+  document.getElementById("lbl-show-answer").textContent = en ? "Include Answer Key pages" : "정답지 페이지 함께 포함";
   document.getElementById("lbl-free-badge").textContent = en ? "100% Free · No Card Required" : "가입·카드 없이 100% 무료";
   document.getElementById("lbl-free-desc").textContent = en
     ? "Sudoku, Maze, and Word Search run directly in your browser. Choose 'Save as PDF' in the print dialog."
     : "스도쿠·미로·단어 찾기는 서버 없이 브라우저에서 즉시 생성됩니다. 인쇄 창에서 'PDF로 저장'을 선택하세요.";
-  document.getElementById("input-words").value = DEFAULT_WORDS[lang];
-  if (en && document.getElementById("input-title").value === "오늘의 두뇌 퍼즐") {
-    document.getElementById("input-title").value = "Daily Brain Puzzle";
-    document.getElementById("input-meta").value = "Name: ______________   Date: ____ / __ / __";
-  } else if (!en && document.getElementById("input-title").value === "Daily Brain Puzzle") {
-    document.getElementById("input-title").value = "오늘의 두뇌 퍼즐";
-    document.getElementById("input-meta").value = "이름: ______________   날짜: ____ / __ / __";
+
+  if (!userEditedWords) {
+    document.getElementById("input-words").value = DEFAULT_WORDS[lang];
+  }
+  const titleInp = document.getElementById("input-title");
+  const metaInp = document.getElementById("input-meta");
+  if (en && titleInp.value === "오늘의 두뇌 퍼즐") {
+    titleInp.value = "Daily Brain Puzzle";
+    metaInp.value = "Name: ______________   Date: ____ / __ / __";
+  } else if (!en && titleInp.value === "Daily Brain Puzzle") {
+    titleInp.value = "오늘의 두뇌 퍼즐";
+    metaInp.value = "이름: ______________   날짜: ____ / __ / __";
   }
   regenerateAndRender();
 }
 
-// Events
+/* ---------- Events ---------- */
 document.querySelectorAll("[data-lang]").forEach(b => b.onclick = () => applyLang(b.dataset.lang));
 document.querySelectorAll("[data-type]").forEach(b => {
   b.onclick = () => {
     type = b.dataset.type;
     document.querySelectorAll("[data-type]").forEach(x => x.classList.toggle("active", x === b));
     document.getElementById("grp-difficulty").hidden = type === "coloring";
+    document.getElementById("grp-batch").hidden = type === "coloring";
     document.getElementById("grp-words").hidden = type !== "wordsearch";
     document.getElementById("grp-coloring").hidden = type !== "coloring";
     document.getElementById("grp-answer").hidden = type === "coloring";
@@ -331,27 +540,74 @@ document.querySelectorAll("[data-diff]").forEach(b => {
     regenerateAndRender();
   };
 });
-document.querySelectorAll("[data-paper]").forEach(b => {
+document.querySelectorAll("[data-batch]").forEach(b => {
   b.onclick = () => {
-    paper = b.dataset.paper;
-    applyPaper();
+    batchCount = Number(b.dataset.batch) || 1;
+    document.querySelectorAll("[data-batch]").forEach(x => x.classList.toggle("active", x === b));
+    regenerateAndRender();
   };
 });
-document.getElementById("chk-show-answer").onchange = () => {
-  document.getElementById("sheet-answer").hidden = !(document.getElementById("chk-show-answer").checked && type !== "coloring");
-};
-document.getElementById("input-title").oninput = updateSheetText;
-document.getElementById("input-meta").oninput = updateSheetText;
-document.getElementById("input-words").onchange = () => { if (type === "wordsearch") regenerateAndRender(); };
-document.getElementById("btn-new-puzzle").onclick = () => { regenerateAndRender(); toast(lang === "en" ? "New puzzle generated!" : "새 활동지를 생성했어요!"); };
-document.getElementById("btn-print-pdf").onclick = () => window.print();
+document.querySelectorAll("[data-paper]").forEach(b => {
+  b.onclick = () => { paper = b.dataset.paper; applyPaper(); };
+});
+document.getElementById("chk-show-answer").onchange = () => renderSheets();
+document.getElementById("input-title").oninput = () => renderSheets();
+document.getElementById("input-meta").oninput = () => renderSheets();
 
-// Coloring AI (BYOK Gemini)
+// Word Search debounced input preserving user edits across KO/EN switches
+let wsTimer = null;
+document.getElementById("input-words").addEventListener("input", () => {
+  userEditedWords = true;
+  clearTimeout(wsTimer);
+  wsTimer = setTimeout(() => { if (type === "wordsearch") regenerateAndRender(); }, 250);
+});
+
+document.getElementById("btn-new-puzzle").onclick = () => {
+  regenerateAndRender();
+  toast(lang === "en" ? "New worksheet generated!" : "새 활동지를 생성했어요!");
+};
+document.getElementById("btn-save-img").onclick = saveCurrentImage;
+document.getElementById("btn-print-pdf").onclick = () => { applyPaper(); window.print(); };
+
+/* ---------- Coloring AI (BYOK Gemini with status errors & imageConfig fallback) ---------- */
 const keyInp = document.getElementById("input-gem-key");
+const modelInp = document.getElementById("input-gem-model");
 keyInp.value = localStorage.getItem(KEY_STORAGE) || "";
+modelInp.value = localStorage.getItem(MODEL_STORAGE) || DEFAULT_MODEL;
+document.getElementById("btn-clear-gem-key").onclick = () => {
+  localStorage.removeItem(KEY_STORAGE);
+  keyInp.value = "";
+  toast(lang === "en" ? "API key cleared." : "저장된 API 키를 삭제했어요.");
+};
+
+function friendlyColorErr(status, fallback) {
+  const en = lang === "en";
+  if (status === 401) return en ? "401 Unauthorized: Invalid or expired Gemini API key." : "401 인증 실패: Gemini API 키가 올바르지 않거나 만료되었습니다.";
+  if (status === 403) return en ? "403 Forbidden: Access denied or billing required for this key." : "403 권한 오류: 이 API 키에 모델 사용 권한 또는 결제 설정이 필요합니다.";
+  if (status === 404) return en ? "404 Not Found: Model ID not available on this account." : "404 모델 없음: 입력한 모델 ID가 현재 계정에서 지원되지 않습니다.";
+  if (status === 429) return en ? "429 Rate Limit: Too many requests. Try again shortly." : "429 한도 초과: 요청이 많습니다. 잠시 후 다시 시도해 주세요.";
+  return fallback || `HTTP ${status}`;
+}
+
+async function callColoringGemini(key, model, promptText, useCfg) {
+  const genCfg = { responseModalities: ["IMAGE"] };
+  if (useCfg) genCfg.imageConfig = { aspectRatio: "3:4" };
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: promptText }] }],
+      generationConfig: genCfg
+    })
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
 document.getElementById("btn-gen-coloring").onclick = async () => {
   const errEl = document.getElementById("col-err");
   const key = keyInp.value.trim();
+  const model = modelInp.value.trim() || DEFAULT_MODEL;
   const topic = document.getElementById("input-col-prompt").value.trim() || "cute puppy walking outside a bakery";
   if (!key) {
     errEl.hidden = false;
@@ -359,22 +615,17 @@ document.getElementById("btn-gen-coloring").onclick = async () => {
     return;
   }
   localStorage.setItem(KEY_STORAGE, key);
+  localStorage.setItem(MODEL_STORAGE, model);
   const btn = document.getElementById("btn-gen-coloring");
   btn.disabled = true; errEl.hidden = true;
+  const promptText = `Black and white printable coloring book page of: ${topic}. Thick clean closed outlines, pure white background, no shading, no grayscale, no text, kid-friendly minimalist line art.`;
   try {
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${DEFAULT_MODEL}:generateContent`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-      body: JSON.stringify({
-        contents: [{
-          parts: [{ text: `Black and white printable coloring book page of: ${topic}. Thick clean closed outlines, pure white background, no shading, no grayscale, no text, kid-friendly minimalist line art.` }]
-        }],
-        generationConfig: { responseModalities: ["IMAGE"] }
-      })
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
-    const parts = data?.candidates?.[0]?.content?.parts || [];
+    let out = await callColoringGemini(key, model, promptText, true);
+    if (!out.ok && out.status === 400) {
+      out = await callColoringGemini(key, model, promptText, false);
+    }
+    if (!out.ok) throw new Error(friendlyColorErr(out.status, out.data?.error?.message));
+    const parts = out.data?.candidates?.[0]?.content?.parts || [];
     const imgPart = parts.find(p => p?.inlineData?.data || p?.inline_data?.data);
     if (!imgPart) throw new Error(lang === "en" ? "No image returned." : "응답에 이미지 데이터가 없습니다.");
     const inline = imgPart.inlineData || imgPart.inline_data;
@@ -383,7 +634,9 @@ document.getElementById("btn-gen-coloring").onclick = async () => {
     toast(lang === "en" ? "Coloring page ready!" : "컬러링 페이지 생성 완료!");
   } catch (e) {
     errEl.hidden = false;
-    errEl.textContent = e.message || String(e);
+    errEl.textContent = e?.name === "TypeError"
+      ? (lang === "en" ? "Network/CORS Error: Could not reach Gemini API." : "네트워크/CORS 오류: 브라우저에서 Gemini API에 연결하지 못했습니다.")
+      : (e.message || String(e));
   } finally {
     btn.disabled = false;
   }
